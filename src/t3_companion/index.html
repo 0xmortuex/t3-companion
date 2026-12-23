@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>T3 Companion</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fafafa; --panel: #fff; --text: #18181b; --dim: #5f5f68; --line: #e2e2e6; --accent: #1d5fd1; --warn: #9a5b00; --bad: #b42318; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111113; --panel: #1a1a1d; --text: #ededf0; --dim: #a0a0aa; --line: #2d2d33; --accent: #7fb0ff; --warn: #f3b562; --bad: #ff8f86; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  main, header { max-width: 1060px; margin: 0 auto; padding: 0 24px; }
+  header { padding-top: 28px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 14px; }
+  nav { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+  button, select, input { font: inherit; color: inherit; }
+  nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 14px; color: var(--dim); cursor: pointer; }
+  nav button[aria-selected=true] { color: var(--text); border-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  section { padding: 20px 0 48px; }
+  h2 { font-size: 15px; font-weight: 600; margin: 18px 0 6px; }
+  p { margin: 0 0 12px; max-width: 70ch; } .dim { color: var(--dim); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .bar { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+  .bar input, .bar select { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; min-width: 260px; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: left; font-weight: 500; color: var(--dim); font-size: 13px; }
+  th, td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td small { display: block; color: var(--dim); font-size: 13px; }
+  .small { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .graph { font: 13px/1.3 Consolas, monospace; white-space: pre; color: var(--accent); }
+  .git td { padding: 2px 12px 2px 0; border: 0; } .git .subject { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
+  .git .subject:hover { text-decoration: underline; }
+  .ref { color: var(--warn); font-size: 13px; margin-right: 8px; }
+  pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; overflow-x: auto; font: 13px/1.45 Consolas, monospace; margin: 4px 0 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>T3 Companion</h1>
+  <nav role="tablist">
+    <button role="tab" id="tab-now" aria-controls="view">Now</button>
+    <button role="tab" id="tab-costs" aria-controls="view">Costs</button>
+    <button role="tab" id="tab-skills" aria-controls="view">Skills</button>
+    <button role="tab" id="tab-git" aria-controls="view">Git history</button>
+  </nav>
+</header>
+<main><section id="view" role="tabpanel" aria-live="polite"></section></main>
+<script>
+"use strict";
+const view = document.getElementById("view");
+let current = "", timer = 0;
+
+// Text always goes in as text, never as HTML: chat titles and commits can contain anything.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(child => child !== null));
+  return node;
+}
+async function api(path, data) {
+  const options = data ? { method: "POST", headers: { "X-T3-Companion": "1" }, body: JSON.stringify(data) } : {};
+  let response;
+  try { response = await fetch("/api/" + path, options); }
+  catch { throw new Error("T3 Companion isn't running. Start it again, then reload this page."); }
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error);
+  return body;
+}
+const table = (heads, rows, className = "") => el("div", { className: "scroll" }, el("table", { className },
+  heads.length ? el("thead", {}, el("tr", {}, ...heads.map(([text, type]) => el("th", { textContent: text, className: type || "" })))) : null,
+  el("tbody", {}, ...rows)));
+const note = (text, className = "dim") => el("p", { textContent: text, className });
+const money = value => value.toLocaleString("en-US", { style: "currency", currency: "USD" });
+const when = text => text ? new Date(text).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+
+const views = {
+  async now() {
+    const status = await api("status");
+    const list = (chats, empty) => chats.length
+      ? table([], chats.map(chat => el("tr", {}, el("td", { textContent: chat.title }), el("td", { className: "num dim", textContent: "since " + when(chat.since) }))))
+      : note(empty);
+    timer = setTimeout(() => show("now", true), 5000);
+    return [el("h2", { textContent: "Waiting for you" }), list(status.waiting, "No chat needs an answer."),
+            el("h2", { textContent: "Working" }), list(status.working, "No AI is working right now.")];
+  },
+  async costs() {
+    const chats = (await api("costs")).filter(chat => chat.tokens || chat.missing.length);
+    const sum = key => money(chats.reduce((total, chat) => total + chat[key], 0));
+    const search = el("input", { type: "search", placeholder: "Filter by chat or project", ariaLabel: "Filter by chat or project" });
+    const rows = chats.map(chat => {
+      const gaps = [chat.missing.length ? "no token log for " + chat.missing.join(", ") : "", chat.unpriced.length ? "price unknown for " + chat.unpriced.join(", ") : ""].filter(Boolean).join("; ");
+      const known = chat.tokens > 0;
+      const row = el("tr", {},
+        el("td", {}, chat.title, el("small", { textContent: chat.project + (chat.last ? ", last used " + when(chat.last) : "") }), gaps ? el("small", { className: "warn", textContent: "Incomplete: " + gaps }) : null),
+        el("td", {}, ...Object.entries(chat.models).map(([model, cost]) => el("small", { textContent: model + " " + money(cost) }))),
+        el("td", { className: "num", textContent: known ? (chat.tokens / 1e6).toFixed(1) + "M" : "unknown" }),
+        el("td", { className: "num", textContent: known ? money(chat.cost_week) : "unknown" }),
+        el("td", { className: "num", textContent: known ? money(chat.cost) : "unknown" }));
+      row.dataset.text = (chat.title + " " + chat.project).toLowerCase();
+      return row;
+    });
+    search.oninput = () => rows.forEach(row => { row.hidden = !row.dataset.text.includes(search.value.toLowerCase()); });
+    return [el("p", {}, `Last 7 days: ${sum("cost_week")}. All time: ${sum("cost")}.`),
+      note("This is what the same work would cost at public API prices. It isn't your bill: your subscriptions have a fixed price. Helper chats count towards the chat that started them."),
+      el("div", { className: "bar" }, search),
+      table([["Chat"], ["Models"], ["Tokens", "num"], ["Last 7 days", "num"], ["All time", "num"]], rows)];
+  },
+  async skills() {
+    const skills = await api("skills"), message = note("", "bad");
+    const search = el("input", { type: "search", placeholder: "Filter skills", ariaLabel: "Filter skills" });
+    const act = (action, name, ai) => async () => {
+      try { await api("skills/" + action, { name, ai }); await show("skills"); }
+      catch (error) { message.textContent = error.message; message.scrollIntoView({ block: "center" }); }
+    };
+    const cell = (skill, ai) => {
+      const here = skill.in[ai];
+      if (!here) return el("td", {}, el("button", { className: "small", textContent: "Share", ariaLabel: `Share ${skill.name} with ${ai}`, onclick: act("share", skill.name, ai) }));
+      if (here.linked && Object.keys(skill.in).length > 1) return el("td", {}, el("button", { className: "small", textContent: "Remove link", ariaLabel: `Remove the ${ai} link to ${skill.name}`, onclick: act("unshare", skill.name, ai) }));
+      return el("td", { textContent: "Yes" });
+    };
+    const rows = skills.map(skill => {
+      const row = el("tr", {}, el("td", {}, skill.name, el("small", { textContent: skill.description }),
+        skill.different ? el("small", { className: "warn", textContent: "Claude and Codex have different versions" }) : null), cell(skill, "Claude"), cell(skill, "Codex"));
+      row.dataset.text = (skill.name + " " + skill.description).toLowerCase();
+      return row;
+    });
+    search.oninput = () => rows.forEach(row => { row.hidden = !row.dataset.text.includes(search.value.toLowerCase()); });
+    return [note("Your own skills. Share links one folder into the other AI, so an edit shows up in both. It never overwrites or deletes a skill. Skills that come from plugins aren't listed."),
+      message, el("div", { className: "bar" }, search), table([["Skill"], ["Claude"], ["Codex"]], rows)];
+  },
+  async git() {
+    const projects = await api("projects");
+    const pick = el("select", { ariaLabel: "Project" }, ...projects.map(p => el("option", { value: p.id, textContent: p.title })));
+    const out = el("div");
+    const saved = localStorage.getItem("project");
+    if (projects.some(p => p.id === saved)) pick.value = saved;
+    async function load() {
+      const project = pick.value;
+      localStorage.setItem("project", project);
+      out.replaceChildren(note("Loading"));
+      try {
+        const rows = await api("git?project=" + encodeURIComponent(project));
+        if (pick.value !== project) return;
+        out.replaceChildren(rows.length ? table([], rows.map(row => {
+          if (!row.sha) return el("tr", {}, el("td", { className: "graph", textContent: row.graph }), el("td"), el("td"));
+          const subject = el("td", {}, ...row.refs.map(ref => el("span", { className: "ref", textContent: ref })));
+          const button = el("button", { className: "subject", textContent: row.subject || "(no message)", ariaExpanded: "false" });
+          let details = null;
+          button.onclick = async () => {
+            if (details) { details.remove(); details = null; button.ariaExpanded = "false"; return; }
+            details = el("pre", { textContent: "Loading" }); subject.append(details); button.ariaExpanded = "true";
+            const box = details;
+            try { box.textContent = await api(`commit?project=${encodeURIComponent(project)}&sha=${row.sha}`); }
+            catch (error) { box.textContent = error.message; }
+          };
+          subject.append(button);
+          return el("tr", {}, el("td", { className: "graph", textContent: row.graph }), subject, el("td", { className: "num dim", textContent: row.author + ", " + when(row.date) }));
+        }), "git") : note("No commits yet."));
+      } catch (error) { if (pick.value === project) out.replaceChildren(note(error.message)); }
+    }
+    pick.onchange = load;
+    if (projects.length) load();
+    return [el("div", { className: "bar" }, pick), note("The newest 200 commits on every branch. Click one to see what changed."), out];
+  },
+};
+
+async function show(name, quiet = false) {
+  clearTimeout(timer);
+  current = name;
+  for (const tab of document.querySelectorAll("nav button")) tab.ariaSelected = String(tab.id === "tab-" + name);
+  if (!quiet) view.replaceChildren(note(name === "costs" ? "Reading your token logs. The first time can take a minute." : "Loading"));
+  let content;
+  try { content = await views[name](); }
+  catch (error) { content = [note(error.message, "bad")]; if (name === "now") timer = setTimeout(() => show("now", true), 5000); }
+  if (current === name) view.replaceChildren(...content); else if (name === "now") clearTimeout(timer);
+}
+for (const tab of document.querySelectorAll("nav button")) tab.onclick = () => { location.hash = tab.id.slice(4); };
+const route = () => show(views[location.hash.slice(1)] ? location.hash.slice(1) : "now");
+addEventListener("hashchange", route);
+route();
+</script>
+</body>
+</html>
